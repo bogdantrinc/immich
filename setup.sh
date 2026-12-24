@@ -66,6 +66,7 @@ mount_ssd() {
     echo "UUID=${UUID}  ${MOUNT_POINT}  ${PARTITION_FSTYPE}  defaults,noatime  0  2" | sudo tee -a /etc/fstab >/dev/null
   fi
 
+  sudo systemctl daemon-reload
   sudo mount -a
   if mountpoint -q "${MOUNT_POINT}"; then
     echo "Mounted ${PART} at ${MOUNT_POINT}"
