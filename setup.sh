@@ -2,51 +2,53 @@
 set -e
 
 # SSD Mount Setup
-prompt_yesno() {
-  while true; do
-    read -r -p "$1 [Y/N]: " ans
-    case "$ans" in
-      [Yy]) return 0 ;;
-      [Nn]) return 1 ;;
-      *) echo "Please enter Y or N." ;;
-    esac
-  done
+partition_choices() {
+  lsblk --json --paths --output NAME,SIZE,FSTYPE,MOUNTPOINTS,TYPE |
+    python3 -c '
+import json
+import sys
+
+def walk(devices):
+    for device in devices:
+        if device.get("type") == "part":
+            mountpoints = [mount for mount in (device.get("mountpoints") or []) if mount]
+            filesystem = device.get("fstype")
+            is_system_partition = any(
+                mount == "/" or mount == "/boot" or mount.startswith("/boot/")
+                for mount in mountpoints
+            )
+            if filesystem and not is_system_partition:
+                print("\t".join((
+                    device["name"],
+                    device["size"],
+                    filesystem,
+                    ", ".join(mountpoints) or "-",
+                )))
+        walk(device.get("children") or [])
+
+walk(json.load(sys.stdin)["blockdevices"])
+'
 }
 
 select_partition() {
   echo "Select storage partition:"
-  mapfile -t choices < <(
-    lsblk -prno NAME,SIZE,MOUNTPOINT,TYPE |
-    awk '
-      $4 == "part" {
-        device = $1
-        size   = $2
-        mount  = $3
+  mapfile -t choices < <(partition_choices)
 
-        output = device " (" size ")"
-
-        if (mount != "")
-          output = output " - " mount
-
-        print output
-      }
-    '
-  )
-  
   if [ ${#choices[@]} -eq 0 ]; then
-    echo "No storage partitions found." >&2
+    echo "No formatted storage partitions found." >&2
     exit 1
   fi
 
   for i in "${!choices[@]}"; do
     num=$((i + 1))
-    echo "${num}) ${choices[i]}"
+    IFS=$'\t' read -r device size filesystem mountpoint <<<"${choices[i]}"
+    echo "${num}) ${device} | size: ${size} | filesystem: ${filesystem} | mount point: ${mountpoint}"
   done
 
   while true; do
     read -r -p "Partition number: " sel
     if [[ "${sel}" =~ ^[0-9]+$ ]] && [ "${sel}" -ge 1 ] && [ "${sel}" -le ${#choices[@]} ]; then
-      PART=$(awk '{print $1}' <<<"${choices[sel-1]}")
+      IFS=$'\t' read -r PART _ PARTITION_FSTYPE _ <<<"${choices[sel-1]}"
       break
     fi
     echo "Please enter a valid number between 1 and ${#choices[@]}."
@@ -56,17 +58,12 @@ select_partition() {
 mount_ssd() {
   select_partition
 
-  if prompt_yesno "Format ${PART} as ext4? This will erase data."; then
-    sudo umount "${PART}" 2>/dev/null || true
-    sudo mkfs.ext4 -F "${PART}"
-  fi
-
   UUID=$(sudo blkid -s UUID -o value "${PART}")
   MOUNT_POINT="/mnt/Immich"
   sudo mkdir -p "${MOUNT_POINT}"
 
   if ! grep -q "UUID=${UUID}" /etc/fstab; then
-    echo "UUID=${UUID}  ${MOUNT_POINT}  ext4  defaults,noatime  0  2" | sudo tee -a /etc/fstab >/dev/null
+    echo "UUID=${UUID}  ${MOUNT_POINT}  ${PARTITION_FSTYPE}  defaults,noatime  0  2" | sudo tee -a /etc/fstab >/dev/null
   fi
 
   sudo mount -a
